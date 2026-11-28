@@ -79,12 +79,22 @@ public final class AppSession {
         case reactionAdded(Reaction), reactionRemoved(Reaction)
         case typing(rootId: String)
         case reconnected
+        /// A message you sent is still unsent, or failed (see `outbox`).
+        case outboxChanged
     }
+
+    /// Messages you've sent that the server hasn't confirmed, by pending ID. Kept here (and on disk),
+    /// not in a conversation screen, so they survive leaving the channel or restarting the app.
+    var outbox: [String: OutboxEntry] = [:]
+    var outboxTasks: [String: Task<Void, Never>] = [:]
 
     private init() {
         KeychainStore.migrateToSharedGroup()   // so the notification extension can read it
         client = MattermostClient(token: KeychainStore.loadToken())
         // Show the last known sidebar immediately; the network refresh replaces it.
+        if KeychainStore.loadToken() != nil {
+            outbox = DiskCache.load([String: OutboxEntry].self, key: "outbox") ?? [:]
+        }
         if KeychainStore.loadToken() != nil, let snap = DiskCache.load(SidebarSnapshot.self, key: "sidebar") {
             me = snap.me
             team = snap.team
@@ -108,6 +118,9 @@ public final class AppSession {
     }
 
     public func logout() async {
+        outboxTasks.values.forEach { $0.cancel() }
+        outboxTasks = [:]
+        outbox = [:]
         stopRealtime()
         try? await client.logout()
         KeychainStore.deleteToken()
@@ -273,6 +286,7 @@ public final class AppSession {
                             // Events aren't replayed after a drop, so catch up.
                             if wasConnected { self?.didReconnect() }
                             wasConnected = true
+                            self?.resumeOutbox()   // back online: send what didn't go through
                         }
                     }
                 }
@@ -303,7 +317,11 @@ public final class AppSession {
         switch event.event {
         case "posted":
             guard let post = post() else { return }
-            notify(post.channelId, .posted(post))
+            if let pending = post.pendingPostId, outbox[pending] != nil {
+                confirmOutbox(pending, with: post)   // also tells conversations
+            } else {
+                notify(post.channelId, .posted(post))
+            }
             typing["\(post.channelId)/\(post.rootId)"]?[post.userId] = nil
             NotificationCenter.default.post(name: .postReceived, object: nil, userInfo: ["post": post, "event": event])
             if post.channelId == viewingChannelId { markRead(channelId: post.channelId) }

@@ -42,6 +42,10 @@ actor ImageLoader {
         let token = await AppSession.shared.client.token
         let session = self.session
         let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
+            if url.scheme == VideoThumbnails.scheme, let fileId = url.host {
+                guard let frame = await VideoThumbnails.shared.thumbnail(fileId: fileId, token: token) else { return nil }
+                return Self.render(frame, size: size, scale: scale, cornerRadius: cornerRadius)
+            }
             var request = URLRequest(url: url)
             request.setValue(ServerConfig.userAgent, forHTTPHeaderField: "User-Agent")
             if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

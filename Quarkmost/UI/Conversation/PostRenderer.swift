@@ -6,7 +6,7 @@ struct RenderStyle: Sendable {
     let code: UIFont, small: UIFont, smallBold: UIFont
     let headings: [UIFont]           // h1…h6
     let bodyLineHeight: CGFloat
-    let text: UIColor, secondary: UIColor, link: UIColor
+    let text: UIColor, secondary: UIColor, link: UIColor, error: UIColor
     let codeBackground: UIColor, quoteBar: UIColor
     let mentionHighlightBg: UIColor, mentionHighlightLink: UIColor
     let myUsername: String
@@ -25,7 +25,7 @@ struct RenderStyle: Sendable {
             headings: [h(700), h(600), h(500), h(400), h(300), h(200)],
             bodyLineHeight: body.lineHeight,
             text: theme.centerChannelColor, secondary: theme.centerChannelColor.opacity(0.64),
-            link: theme.linkColor,
+            link: theme.linkColor, error: theme.errorTextColor,
             codeBackground: theme.centerChannelColor.blended(over: theme.centerChannelBg, opacity: 0.06),
             quoteBar: theme.centerChannelColor.opacity(0.16),
             mentionHighlightBg: theme.mentionHighlightBg, mentionHighlightLink: theme.mentionHighlightLink,

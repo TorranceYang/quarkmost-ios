@@ -21,6 +21,9 @@ extension PostInput {
         input.failed = failed
         input.following = post.isFollowing ?? false
         input.useImageProxy = session.config["HasImageProxy"] == "true"
+        for f in post.metadata?.files ?? [] where f.mimeType.hasPrefix("video/") {
+            input.videos[f.id] = VideoThumbnails.shared.info(fileId: f.id)
+        }
         return input
     }
 }
@@ -461,15 +464,26 @@ enum PostActions {
 
 import AVKit
 
+/// Full-screen playback of an uploaded video, streamed with the session token.
 @MainActor
 enum VideoPlayer {
+    nonisolated static func asset(_ url: URL, token: String?) -> AVURLAsset {
+        var headers = ["User-Agent": ServerConfig.userAgent]
+        if let token { headers["Authorization"] = "Bearer \(token)" }
+        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+    }
+
     static func play(_ url: URL, from presenter: UIViewController) {
         Task {
-            var headers = ["User-Agent": ServerConfig.userAgent]
-            if let token = await AppSession.shared.client.token { headers["Authorization"] = "Bearer \(token)" }
-            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            let token = await AppSession.shared.client.token
+            // Sound even with the ring/silent switch off, as in Photos.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             let controller = AVPlayerViewController()
-            controller.player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            controller.player = AVPlayer(playerItem: AVPlayerItem(asset: asset(url, token: token)))
+            controller.modalPresentationStyle = .fullScreen   // not a sheet; swipe down still closes it
+            controller.allowsPictureInPicturePlayback = true
+            controller.canStartPictureInPictureAutomaticallyFromInline = true
+            controller.view.backgroundColor = .black
             presenter.present(controller, animated: true) { controller.player?.play() }
         }
     }

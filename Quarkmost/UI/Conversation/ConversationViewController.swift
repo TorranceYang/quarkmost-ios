@@ -36,7 +36,6 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
     private var posts: [String: Post] = [:]
     private var order: [String] = []            // newest first
     private var layouts: [String: PostLayout] = [:]
-    private var failedIds: Set<String> = []
     private var expandedIds: Set<String> = []
     /// Thread roots that aren't in the loaded page, fetched so inline replies can say whose message they answer.
     private var roots: [String: Post] = [:]
@@ -220,6 +219,7 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
 
         observerToken = session.observePosts(channelId: channelId) { [weak self] event in self?.handle(event) }
         // Custom emoji images arrive after login; re-render so `:name:` becomes the image.
+        NotificationCenter.default.addObserver(self, selector: #selector(videoInfoLearned(_:)), name: .videoInfoLearned, object: nil)
         emojiObserver = NotificationCenter.default.addObserver(forName: CustomEmojiStore.didLoad, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.layouts = [:]
@@ -680,7 +680,7 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
                 merge(list.orderedPosts)
                 reachedOldest = true
                 await session.loadUsers(list.orderedPosts.map(\.userId))
-                rebuild(animated: false)
+                syncOutbox()
                 refreshFollowButton()
                 markThreadRead()
                 return
@@ -688,9 +688,10 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
             // Cached page first: instant open, and readable offline.
             if order.isEmpty, let cached = DiskCache.load([Post].self, key: "posts-\(channelId)"), !cached.isEmpty {
                 merge(cached)
-                rebuild(animated: false)
+                syncOutbox()
             }
             guard let list = try? await session.client.posts(channelId: channelId, page: 0, collapsedThreads: crt) else {
+                syncOutbox()   // offline: still show what you were sending
                 if order.isEmpty { showLoadError() }
                 return
             }
@@ -705,7 +706,7 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
             reachedOldest = list.order.count < 60
             page = 0
             await session.loadUsers(list.orderedPosts.map(\.userId))
-            rebuild(animated: false)
+            syncOutbox()
         }
     }
 
@@ -806,7 +807,20 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
             composer.setTyping(session.typingNames(channelId: channelId, rootId: rootId))
         case .reconnected:
             loadNewest()
+        case .outboxChanged:
+            syncOutbox()
         }
+    }
+
+    /// A video's real shape is known now: re-lay out messages that show it.
+    @objc private func videoInfoLearned(_ note: Notification) {
+        guard let fileId = note.userInfo?["fileId"] as? String else { return }
+        var hit = false
+        for (id, post) in posts where post.metadata?.files?.contains(where: { $0.id == fileId }) == true {
+            layouts[id] = nil
+            hit = true
+        }
+        if hit { rebuild(animated: false) }
     }
 
     // MARK: Building rows
@@ -890,7 +904,8 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
             let barChanged = (layouts[id]?.replyBarFrame != nil) != (replyBar != nil)
                 || (layouts[id]?.commentedOn == nil) != (commentedOn == nil)
             if widthChanged || layouts[id] == nil || layouts[id]?.consecutive != consecutive || barChanged {
-                var input = PostInput.make(post, consecutive: consecutive, failed: failedIds.contains(id))
+                var input = PostInput.make(post, consecutive: consecutive, failed: session.isFailed(pendingId: id))
+                input.slowToSend = post.pendingPostId == id && Self.now - post.createAt >= Self.slowSendMs
                 input.expanded = expandedIds.contains(id)
                 input.collapsedThreads = crt
                 input.replyBar = replyBar
@@ -984,7 +999,7 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
         guard let me = session.me else { return }
         autocomplete.show([])
         if text.hasPrefix("/"), files.isEmpty, !text.hasPrefix("//") { runCommand(text); return }
-        let pendingId = "\(me.id):\(Int64(Date().timeIntervalSince1970 * 1000))"
+        let pendingId = "\(me.id):\(Self.now)"
         var pending = Post.pending(id: pendingId, channelId: channelId, userId: me.id, message: text, rootId: rootId)
         if !files.isEmpty {
             pending.metadata = PostMetadata()
@@ -995,45 +1010,52 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
         lastViewedAt = 0     // you've seen everything once you reply
         collectionView.setContentOffset(.zero, animated: true)
         rebuild(animated: true)
-        deliver(pending, fileIds: files.map(\.id))
+        session.enqueue(pending, fileIds: files.map(\.id))
+        scheduleSlowCheck(pendingId)
     }
 
-    private func deliver(_ pending: Post, fileIds: [String]) {
-        let pendingId = pending.id
-        Task {
-            do {
-                let sent = try await session.client.createPost(channelId: channelId, message: pending.message, rootId: rootId,
-                                                               fileIds: fileIds, pendingPostId: pendingId)
-                if posts[pendingId] != nil {
-                    posts[pendingId] = nil
-                    layouts[pendingId] = nil
-                    merge([sent])
-                    rebuild(animated: false)
-                }
-            } catch {
-                // Keep it in the list, marked failed; tapping it offers Retry or Delete (`post/body/failed`).
-                failedIds.insert(pendingId)
-                layouts[pendingId] = nil
-                rebuild(animated: false)
-            }
+    static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    /// A message still unsent after this long shows "Sending…" and a spinner; quicker sends just
+    /// flash dimmed, without a spinner blinking in and out.
+    static let slowSendMs: Int64 = 1500
+
+    private func scheduleSlowCheck(_ pendingId: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(Self.slowSendMs) + 50)) { [weak self] in
+            guard let self, posts[pendingId] != nil else { return }
+            layouts[pendingId] = nil
+            rebuild(animated: false)
         }
+    }
+
+    /// Brings this conversation's unsent messages in line with the session's outbox: they appear
+    /// here even if they were sent from an earlier visit, and change state as the outbox does.
+    private func syncOutbox() {
+        var changed = false
+        let entries = session.outboxPosts(channelId: channelId).filter {
+            rootId == nil ? !($0.post.isReply && crt) : ($0.post.rootId == rootId)
+        }
+        for entry in entries {
+            if posts[entry.post.id] == nil { changed = true }
+            posts[entry.post.id] = entry.post
+            layouts[entry.post.id] = nil
+            scheduleSlowCheck(entry.post.id)
+        }
+        // Discarded (sent ones are replaced by their `.posted` event first).
+        let live = Set(entries.map(\.post.id))
+        for (id, post) in posts where post.pendingPostId == id && !live.contains(id) {
+            posts[id] = nil
+            layouts[id] = nil
+            changed = true
+        }
+        if changed || !entries.isEmpty { order = posts.values.sorted { $0.createAt > $1.createAt }.map(\.id) }
+        rebuild(animated: changed)
     }
 
     private func showFailedOptions(_ post: Post) {
         presentOptions([
-            .init(icon: "refresh", title: "Retry") { [weak self] in
-                guard let self else { return }
-                failedIds.remove(post.id)
-                layouts[post.id] = nil
-                rebuild(animated: false)
-                deliver(post, fileIds: post.metadata?.files?.map(\.id) ?? [])
-            },
+            .init(icon: "refresh", title: "Retry") { [weak self] in self?.session.retry(pendingId: post.id) },
             .init(icon: "close-circle", title: "Delete", destructive: true) { [weak self] in
-                guard let self else { return }
-                failedIds.remove(post.id)
-                posts[post.id] = nil
-                order.removeAll { $0 == post.id }
-                rebuild(animated: true)
+                self?.session.discard(pendingId: post.id)
             },
         ], title: "Message failed to send")
     }

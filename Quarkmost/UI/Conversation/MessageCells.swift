@@ -109,11 +109,13 @@ final class PostCell: UICollectionViewCell {
     private let botTag = UILabel()
     private let timeLabel = UILabel()
     private let failedIcon = UIImageView()
+    private let sendingSpinner = UIActivityIndicatorView(style: .medium)
     private let messageView = MessageTextView()
     private var attachmentViews: [(bar: UIView, text: MessageTextView)] = []
     private var cardViews: [UIView] = []
     private var imageViews: [UIImageView] = []
     private var playBadges: [UIImageView] = []
+    private var durationLabels: [DurationBadge] = []
     private var fileViews: [FileCardView] = []
     private var chipViews: [ReactionChipView] = []
     private let addReactionButton = UIButton(type: .custom)
@@ -126,7 +128,7 @@ final class PostCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.transform = CGAffineTransform(scaleX: 1, y: -1)
         [highlight, replyBar, preHeaderIcon, preHeaderLabel, avatar, nameLabel, botTag, timeLabel, commentedOnLabel,
-         headerRepliesButton, messageView, footerLabel, failedIcon].forEach(contentView.addSubview)
+         headerRepliesButton, messageView, footerLabel, failedIcon, sendingSpinner].forEach(contentView.addSubview)
         headerRepliesButton.addAction(UIAction { [weak self] _ in
             if let post = self?.layout?.post { self?.onOpenThread?(post) }
         }, for: .touchUpInside)
@@ -234,7 +236,13 @@ final class PostCell: UICollectionViewCell {
         messageView.codeBackground = codeBg
         messageView.quoteBar = quote
         messageView.text = layout.message
-        contentView.alpha = layout.pending ? 0.5 : 1
+        contentView.alpha = layout.pending ? (layout.sending ? 0.7 : 0.5) : 1
+        if layout.sending {
+            sendingSpinner.color = theme.centerChannelColor.withAlphaComponent(0.64)
+            sendingSpinner.startAnimating()
+        } else {
+            sendingSpinner.stopAnimating()
+        }
         failedIcon.isHidden = !layout.failed
         if layout.failed {
             failedIcon.image = CompassIcon.image("alert-circle-outline", size: 20)
@@ -362,11 +370,16 @@ final class PostCell: UICollectionViewCell {
         for (i, image) in layout.images.enumerated() where i < imageViews.count {
             imageViews[i].frame = image.frame
             playBadges[i].frame = CGRect(x: (image.frame.width - 48) / 2, y: (image.frame.height - 48) / 2, width: 48, height: 48)
+            let size = durationLabels[i].intrinsicContentSize
+            durationLabels[i].frame = CGRect(x: image.frame.width - size.width - 8, y: image.frame.height - size.height - 8,
+                                             width: size.width, height: size.height)
         }
         for (i, f) in layout.files.enumerated() where i < fileViews.count { fileViews[i].frame = f.frame }
         for (i, chip) in layout.reactions.enumerated() where i < chipViews.count { chipViews[i].frame = chip.frame }
         if let f = layout.addReactionFrame { addReactionButton.frame = f }
         footerLabel.frame = layout.footerFrame
+        sendingSpinner.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+        sendingSpinner.center = CGPoint(x: layout.footerFrame.minX - 12, y: layout.footerFrame.midY)
         showMoreLabel.frame = layout.showMoreFrame
         if let f = layout.replyBarFrame { replyBar.frame = f }
         commentedOnLabel.frame = layout.commentedOnFrame
@@ -392,9 +405,17 @@ final class PostCell: UICollectionViewCell {
             badge.layer.cornerRadius = 24
             badge.layer.masksToBounds = true
             v.addSubview(badge)
+            let length = DurationBadge()
+            length.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            length.textColor = .white
+            length.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+            length.layer.cornerRadius = 6
+            length.layer.masksToBounds = true
+            v.addSubview(length)
             contentView.addSubview(v)
             imageViews.append(v)
             playBadges.append(badge)
+            durationLabels.append(length)
         }
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
         let placeholder = theme.centerChannelColor.blended(over: theme.centerChannelBg, opacity: 0.08)
@@ -403,6 +424,9 @@ final class PostCell: UICollectionViewCell {
             v.isHidden = false
             let item = layout.images[i]
             playBadges[i].isHidden = !item.isVideo
+            durationLabels[i].text = item.duration
+            durationLabels[i].isHidden = item.duration == nil
+            v.accessibilityLabel = item.isVideo ? ["Video", item.duration].compactMap { $0 }.joined(separator: ", ") : "Image"
             if let hit = ImageLoader.shared.cached(item.previewURL, size: item.frame.size, scale: scale, cornerRadius: 8) {
                 v.image = hit
                 v.layer.backgroundColor = nil
@@ -474,7 +498,7 @@ final class PostCell: UICollectionViewCell {
             onTapTarget?(.link, url)
             return
         }
-        if layout.footer != nil, layout.footerFrame.insetBy(dx: 0, dy: -8).contains(p) { onOpenThread?(layout.post); return }
+        if layout.footer != nil, !layout.pending, layout.footerFrame.insetBy(dx: 0, dy: -8).contains(p) { onOpenThread?(layout.post); return }
         if !layout.consecutive, !layout.isSystem,
            avatar.frame.insetBy(dx: -6, dy: -6).contains(p) || nameLabel.frame.contains(p) {
             onTapAvatar?(layout.post)
@@ -733,5 +757,14 @@ final class ReactionChipView: UIControl {
         emojiImage.frame = CGRect(x: 5, y: (bounds.height - 20) / 2, width: 22, height: 20)
         countLabel.frame = CGRect(x: bounds.width - 8 - count.width, y: (bounds.height - count.height) / 2,
                                   width: count.width, height: count.height)
+    }
+}
+
+/// Video length in the corner of a thumbnail.
+private final class DurationBadge: UILabel {
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.insetBy(dx: 6, dy: 2)) }
+    override var intrinsicContentSize: CGSize {
+        let s = super.intrinsicContentSize
+        return CGSize(width: s.width + 12, height: s.height + 4)
     }
 }

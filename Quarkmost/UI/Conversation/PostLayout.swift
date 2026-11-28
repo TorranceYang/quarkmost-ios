@@ -21,6 +21,8 @@ struct PostLayout: @unchecked Sendable {   // NSAttributedString is immutable on
         let fullURL: URL
         let frame: CGRect
         let isVideo: Bool
+        /// Video length ("0:42"), shown in a corner of the thumbnail.
+        var duration: String? = nil
     }
     struct File {
         let info: FileInfo
@@ -36,6 +38,8 @@ struct PostLayout: @unchecked Sendable {   // NSAttributedString is immutable on
     let post: Post
     let consecutive: Bool
     let pending: Bool
+    /// Unsent for a while: the cell shows a spinner before "Sending…".
+    let sending: Bool
     let failed: Bool
     let isSystem: Bool
     let authorId: String
@@ -88,6 +92,10 @@ struct PostInput: Sendable {
     var isSaved = false
     var highlighted = false
     var failed = false
+    /// Size and length of videos we've already looked at, by file ID (the server doesn't know them).
+    var videos: [String: VideoInfo] = [:]
+    /// Still unsent after a moment: "Sending…" and a spinner.
+    var slowToSend = false
     var following = false
     var useImageProxy = false
     var expanded = false
@@ -285,10 +293,17 @@ enum PostLayoutBuilder {
         var cardFiles: [FileInfo] = []
         for f in allFiles {
             let isImage = f.mimeType.hasPrefix("image/") && (f.width ?? 0) > 0 && (f.height ?? 0) > 0
-            let isVideo = f.mimeType.hasPrefix("video/") && (f.hasPreviewImage ?? false) && (f.width ?? 0) > 0
-            if isImage || isVideo {
+            let isVideo = f.mimeType.hasPrefix("video/") && !f.id.isEmpty
+            if isImage {
                 addImage(preview: ImageLoader.filePreviewURL(fileId: f.id), full: ImageLoader.fileURL(fileId: f.id),
-                         w: CGFloat(f.width!), h: CGFloat(max(1, f.height ?? 1)), isVideo: isVideo)
+                         w: CGFloat(f.width!), h: CGFloat(max(1, f.height ?? 1)))
+            } else if isVideo {
+                // Our own first-frame thumbnail; until we know its shape, a 16:9 box.
+                let known = input.videos[f.id]
+                let w = known?.width ?? CGFloat(f.width ?? 0), h = known?.height ?? CGFloat(f.height ?? 0)
+                addImage(preview: VideoThumbnails.thumbnailURL(fileId: f.id), full: ImageLoader.fileURL(fileId: f.id),
+                         w: w > 0 ? w : 320, h: h > 0 ? h : 180, isVideo: true)
+                images[images.count - 1].duration = known.flatMap { $0.seconds > 0 ? $0.durationText : nil }
             } else {
                 cardFiles.append(f)
             }
@@ -334,10 +349,19 @@ enum PostLayoutBuilder {
             y += 32
         }
 
-        // Thread footer: reply count and whether you follow it.
+        // Thread footer: reply count and whether you follow it. An unsent message shows its state there.
         var footer: NSAttributedString?
         var footerFrame = CGRect.zero
-        if input.collapsedThreads, let replies = post.replyCount, replies > 0, !post.isReply {
+        let sending = post.pendingPostId == post.id && !input.failed && input.slowToSend
+        if input.failed || sending {
+            let text = input.failed ? "Not sent · Tap to retry" : "Sending…"
+            footer = NSAttributedString(string: text, attributes: [
+                .font: input.failed ? style.smallBold : style.small,
+                .foregroundColor: input.failed ? style.error : style.secondary])
+            y += 6
+            footerFrame = CGRect(x: x0 + (sending ? 22 : 0), y: y, width: textWidth, height: 20)
+            y += 20
+        } else if input.collapsedThreads, let replies = post.replyCount, replies > 0, !post.isReply {
             let f = NSMutableAttributedString(string: "\(replies) \(replies == 1 ? "reply" : "replies")",
                                               attributes: [.font: style.smallBold, .foregroundColor: style.link])
             f.append(NSAttributedString(string: input.following ? "   Following" : "   Follow",
@@ -374,7 +398,7 @@ enum PostLayoutBuilder {
         var headerReplies: String?
         if !input.collapsedThreads, !input.consecutive, !post.isReply, let n = post.replyCount, n > 0 { headerReplies = "\(n)" }
         return PostLayout(id: post.id, post: post, consecutive: input.consecutive,
-                          pending: post.pendingPostId == post.id && !input.failed, failed: input.failed,
+                          pending: post.pendingPostId == post.id && !input.failed, sending: sending, failed: input.failed,
                           isSystem: post.isSystemMessage, authorId: post.userId, avatarURL: input.avatarURL,
                           top: top, preHeader: preHeader, background: background,
                           name: name, time: time, isBot: input.isBot, nameWidth: nameWidth, message: message,
