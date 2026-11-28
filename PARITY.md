@@ -34,7 +34,7 @@ Status: ✅ ported · 🟡 partly ported (what's missing is stated) · ❌ not p
 | `permalink` | Message + context, "Jump to recent messages" | 🟡 no "join channel to view" flow | `PermalinkViewController` |
 | `pinned_messages` | Pinned Messages | ✅ | `PostResultsViewController.pinned` |
 | `channel_files` | Channel files | 🟡 no type filter | `FileListViewController` |
-| `gallery` | Image viewer: zoom, swipe, save, share; video | 🟡 video uses the system player; no copy-public-link | `GalleryViewController`, `VideoPlayer` |
+| `gallery` | Image viewer: zoom, swipe, save, share; video | 🟡 video plays full screen in the system player, with Picture in Picture *(seen 2026-11-28)*; no copy-public-link | `GalleryViewController`, `VideoPlayer` |
 | `pdf_viewer`, document preview | PDFs and documents | ✅ via QuickLook | `FilePreviewer` |
 | `attachment_options` | Photo library, camera, files | ✅ | `showAttachmentOptions` |
 | `find_channels` | Find Channels | ✅ | `FindChannelsViewController` |
@@ -80,13 +80,13 @@ Status: ✅ ported · 🟡 partly ported (what's missing is stated) · ❌ not p
 | `at_mention`, `channel_mention`, `hashtag` | Tappable @mention → profile, ~channel → channel, #tag → search | ✅ |
 | `components/emoji`, `jumbo_emoji` | `:emoji:`, custom emoji, jumbo | ✅ *(standard seen; custom not yet seen)* |
 | `content/opengraph`, `youtube` | Link previews | 🟡 card with image; no inline YouTube player |
-| `content/image_preview`, `files` | Image / video previews, file cards | ✅ *(images seen)* |
+| `content/image_preview`, `files` | Image / video previews, file cards | ✅ *(seen)*; video thumbnails are made on the device (first frame, real shape, length) since the server doesn't make them |
 | audio files | Inline play/pause for voice notes | 🟡 no scrubber or speed |
 | `content/message_attachments` | Bot attachments incl. images | ✅ *(text seen)*; buttons/menus ⏭ |
 | `content/permalink_preview` | Preview of a linked message | ❌ (link opens the permalink screen) |
 | `body/reactions` | Reaction chips, toggle, add, long-press → who reacted | ✅ *(toggle seen)* |
 | `post/footer` | Reply count, Following | 🟡 no participant avatars |
-| `body/failed` | Failed send: Retry / Delete | ✅ |
+| `body/failed` | Failed send: Retry / Delete | ✅ *(seen 2026-11-28)*; plus "Sending…" with a spinner after 1.5s, failed after 30s, and an outbox saved to disk that resends on reconnect or relaunch without duplicating |
 | `edited_indicator` | "Edited" | ✅ |
 | `date_separator`, `new_message_line` | Separators | ✅ *(seen)* |
 | `more_messages` | Jump to recent button | 🟡 no unread count |

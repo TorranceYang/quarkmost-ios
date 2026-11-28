@@ -64,6 +64,12 @@ extension AppSession {
                     confirmOutbox(id, with: existing)
                     return
                 }
+                #if DEBUG
+                // Launch with `-QMStallSends YES` to see the sending and failed states without a bad network.
+                if UserDefaults.standard.bool(forKey: "QMStallSends") {
+                    try await withTimeout(Self.sendTimeout) { try await Task.sleep(for: .seconds(3600)) }
+                }
+                #endif
                 let sent = try await withTimeout(Self.sendTimeout) { [client] in
                     try await client.createPost(channelId: post.channelId, message: post.message,
                                                 rootId: post.rootId.isEmpty ? nil : post.rootId,
