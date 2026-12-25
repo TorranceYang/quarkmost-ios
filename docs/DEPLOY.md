@@ -52,6 +52,7 @@ build again.
 1. In [App Store Connect](https://appstoreconnect.apple.com), create a new app with your bundle ID. The app
    name has to be unique across the App Store, so pick your own, and keep it free of "Mattermost".
 2. In Xcode, choose **Product → Archive**, then **Distribute App → App Store Connect → Upload**.
+   Or run `scripts/testflight.sh`, which does both and adds one to the build number each time.
 3. **Internal testers** (people on your App Store Connect team) can install the build right away.
    **External testers** need Apple's one-time Beta App Review, which usually takes about a day.
 4. Builds expire after 90 days, so upload a new one before then.
