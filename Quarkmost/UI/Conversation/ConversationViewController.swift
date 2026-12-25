@@ -903,7 +903,9 @@ final class ConversationViewController: UIViewController, HidesNavigationBar {
             items.append(.post(id))
             let barChanged = (layouts[id]?.replyBarFrame != nil) != (replyBar != nil)
                 || (layouts[id]?.commentedOn == nil) != (commentedOn == nil)
-            if widthChanged || layouts[id] == nil || layouts[id]?.consecutive != consecutive || barChanged {
+            // Compare the post itself: a refetch can bring edits or replies made while we were away, and
+            // the row may already be laid out from the cached copy (or be finishing in the background).
+            if widthChanged || layouts[id]?.post != post || layouts[id]?.consecutive != consecutive || barChanged {
                 var input = PostInput.make(post, consecutive: consecutive, failed: session.isFailed(pendingId: id))
                 input.slowToSend = post.pendingPostId == id && Self.now - post.createAt >= Self.slowSendMs
                 input.expanded = expandedIds.contains(id)
