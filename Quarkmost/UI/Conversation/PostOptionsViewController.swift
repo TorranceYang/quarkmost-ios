@@ -100,8 +100,12 @@ final class PostOptionsViewController: UIViewController {
             if let emoji = EmojiStore.shared.unicode(for: name) {
                 b.setTitle(emoji, for: .normal)
                 b.titleLabel?.font = .systemFont(ofSize: 26)
-            } else if let image = CustomEmojiStore.shared.image(name) {
-                b.setImage(image.resized(to: 28), for: .normal)
+            } else {
+                let image = AnimatedImageView()
+                image.setCustomEmoji(name)
+                image.contentMode = .scaleAspectFit
+                image.frame = CGRect(x: 9, y: 9, width: 28, height: 28)   // centered in the 46pt button
+                b.addSubview(image)
             }
             square(b)
             b.accessibilityLabel = "React with \(name.replacingOccurrences(of: "_", with: " "))"
@@ -234,13 +238,5 @@ private final class QuickSegment: UIControl {
 
     override var isHighlighted: Bool {
         didSet { backgroundColor = isHighlighted ? tint.opacity(0.08) : .clear }
-    }
-}
-
-extension UIImage {
-    func resized(to side: CGFloat) -> UIImage {
-        UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
-            draw(in: CGRect(x: 0, y: 0, width: side, height: side))
-        }
     }
 }

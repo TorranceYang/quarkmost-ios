@@ -1,4 +1,6 @@
+import Photos
 import UIKit
+import UniformTypeIdentifiers
 
 /// Full-screen image viewer (`screens/gallery`): pinch / double-tap zoom, swipe between a post's
 /// images, swipe down to close, share. Black background, controls fade on tap.
@@ -115,16 +117,37 @@ final class GalleryViewController: UIViewController, UIScrollViewDelegate {
     }
 
     private func save() {
-        guard let image = pages[safe: index]?.image else { return }
+        guard let page = pages[safe: index], let image = page.image else { return }
+        if let animation = page.animation {
+            // As a file, so it stays animated in Photos.
+            Task {
+                do {
+                    try await PHPhotoLibrary.shared().performChanges { @Sendable in
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: animation.data, options: nil)
+                    }
+                    showToast("Saved to Photos")
+                } catch { showToast("Couldn't save to Photos") }
+            }
+            return
+        }
         UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
         showToast("Saved to Photos")
     }
 
     private func share() {
-        guard let image = pages[safe: index]?.image else { return }
-        let sheet = UIActivityViewController(activityItems: [image], applicationActivities: nil)
+        guard let page = pages[safe: index], let image = page.image else { return }
+        let item: Any = page.animation.flatMap(Self.temporaryFile) ?? image
+        let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = shareButton
         present(sheet, animated: true)
+    }
+
+    /// Shared as a file, so it stays animated.
+    private static func temporaryFile(_ animation: AnimatedImage) -> URL? {
+        let type = CGImageSourceCreateWithData(animation.data as CFData, nil).flatMap(CGImageSourceGetType)
+        let ext = type.flatMap { UTType($0 as String)?.preferredFilenameExtension } ?? "gif"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("image.\(ext)")
+        return (try? animation.data.write(to: url)) == nil ? nil : url
     }
 
     /// Swipe down (when not zoomed) drags the image away and dismisses past a threshold.
@@ -160,9 +183,10 @@ extension GalleryViewController: UIGestureRecognizerDelegate {
 /// One zoomable image. Loads the full image off the main thread.
 final class ZoomPage: UIScrollView, UIScrollViewDelegate {
     var onSingleTap: (() -> Void)?
-    private let imageView = UIImageView()
+    private let imageView = AnimatedImageView()
     private let spinner = UIActivityIndicatorView(style: .large)
     var image: UIImage? { imageView.image }
+    var animation: AnimatedImage? { imageView.animation }
     var isAtMinimumZoom: Bool { zoomScale <= minimumZoomScale + 0.01 }
 
     init(url: URL) {
@@ -185,10 +209,11 @@ final class ZoomPage: UIScrollView, UIScrollViewDelegate {
         addGestureRecognizer(singleTap)
         accessibilityLabel = "Image"
         Task { [weak self] in
-            let image = await ImageLoader.shared.fullImage(url)
+            let animation = await ImageLoader.shared.animation(url, maxPixel: 1600)
+            let image = animation == nil ? await ImageLoader.shared.fullImage(url) : nil
             guard let self else { return }
             self.spinner.stopAnimating()
-            self.imageView.image = image
+            if let animation { self.imageView.animation = animation } else { self.imageView.image = image }
             self.setNeedsLayout()
         }
     }

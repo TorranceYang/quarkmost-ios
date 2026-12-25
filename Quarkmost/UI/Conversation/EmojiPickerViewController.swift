@@ -255,7 +255,7 @@ final class EmojiPickerViewController: UIViewController, UICollectionViewDelegat
 
 final class EmojiCell: UICollectionViewCell {
     private let label = UILabel()
-    private let imageView = UIImageView()
+    private let imageView = AnimatedImageView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -274,10 +274,10 @@ final class EmojiCell: UICollectionViewCell {
     func configure(name: String) {
         if let unicode = EmojiStore.shared.unicode(for: name) {
             label.text = unicode
-            imageView.image = nil
+            imageView.setCustomEmoji(nil)
         } else {
             label.text = nil
-            imageView.image = CustomEmojiStore.shared.image(name)
+            imageView.setCustomEmoji(name)
         }
         accessibilityLabel = name.replacingOccurrences(of: "_", with: " ")
     }

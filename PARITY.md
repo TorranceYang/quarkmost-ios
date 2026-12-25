@@ -33,7 +33,7 @@ Status: ✅ ported · 🟡 partly ported (what's missing is stated) · ❌ not p
 | `edit_post` | Edit a message | 🟡 text only (no attachment editing) | `EditPostViewController` |
 | `permalink` | Message + context, "Jump to recent messages" | 🟡 no "join channel to view" flow | `PermalinkViewController` |
 | `pinned_messages` | Pinned Messages | ✅ | `PostResultsViewController.pinned` |
-| `channel_files` | Channel files | 🟡 no type filter | `FileListViewController` |
+| `channel_files` | Channel files, as a grid of previews (images, video frames, first page of documents up to 5 MB) | 🟡 no type filter | `FileListViewController` |
 | `gallery` | Image viewer: zoom, swipe, save, share; video | 🟡 video plays full screen in the system player, with Picture in Picture *(seen 2026-11-28)*; no copy-public-link | `GalleryViewController`, `VideoPlayer` |
 | `pdf_viewer`, document preview | PDFs and documents | ✅ via QuickLook | `FilePreviewer` |
 | `attachment_options` | Photo library, camera, files | ✅ | `showAttachmentOptions` |
@@ -78,9 +78,9 @@ Status: ✅ ported · 🟡 partly ported (what's missing is stated) · ❌ not p
 | `markdown_table` | Tables | 🟡 rows with separators, not a grid |
 | `markdown_image` | Inline images | ✅ shown under the text |
 | `at_mention`, `channel_mention`, `hashtag` | Tappable @mention → profile, ~channel → channel, #tag → search | ✅ |
-| `components/emoji`, `jumbo_emoji` | `:emoji:`, custom emoji, jumbo | ✅ *(standard seen; custom not yet seen)* |
+| `components/emoji`, `jumbo_emoji` | `:emoji:`, custom emoji (animated ones play), jumbo | ✅ *(seen)* |
 | `content/opengraph`, `youtube` | Link previews | 🟡 card with image; no inline YouTube player |
-| `content/image_preview`, `files` | Image / video previews, file cards | ✅ *(seen)*; video thumbnails are made on the device (first frame, real shape, length) since the server doesn't make them |
+| `content/image_preview`, `files` | Image / video previews, file cards, GIFs play inline (uploads up to 20 MB, and links) and full screen | ✅ *(seen)*; video thumbnails are made on the device (first frame, real shape, length) since the server doesn't make them |
 | audio files | Inline play/pause for voice notes | 🟡 no scrubber or speed |
 | `content/message_attachments` | Bot attachments incl. images | ✅ *(text seen)*; buttons/menus ⏭ |
 | `content/permalink_preview` | Preview of a linked message | ❌ (link opens the permalink screen) |

@@ -9,6 +9,8 @@ actor ImageLoader {
     /// NSCache is thread-safe, so the synchronous lookup below can skip the actor hop.
     private nonisolated(unsafe) let memory = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var animationsInFlight: [String: Task<AnimatedImage?, Never>] = [:]
+    private nonisolated(unsafe) let animations = NSCache<NSString, AnimatedImage>()
     private let session: URLSession
 
     init() {
@@ -17,6 +19,7 @@ actor ImageLoader {
         config.requestCachePolicy = .returnCacheDataElseLoad
         session = URLSession(configuration: config)
         memory.countLimit = 500
+        animations.countLimit = 8   // each holds up to ~16 MB of decoded frames
     }
 
     /// Synchronous memory-cache hit, so a cell being reused can show its image in the same frame.
@@ -46,11 +49,13 @@ actor ImageLoader {
                 guard let frame = await VideoThumbnails.shared.thumbnail(fileId: fileId, token: token) else { return nil }
                 return Self.render(frame, size: size, scale: scale, cornerRadius: cornerRadius)
             }
-            var request = URLRequest(url: url)
-            request.setValue(ServerConfig.userAgent, forHTTPHeaderField: "User-Agent")
-            if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-            guard let (data, response) = try? await session.data(for: request),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
+            if url.scheme == DocumentThumbnails.scheme, let fileId = url.host {
+                guard let page = await DocumentThumbnails.thumbnail(fileId: fileId, fileExtension: url.lastPathComponent, load: {
+                    await Self.fetch($0, session: session, token: token)
+                }) else { return nil }
+                return Self.render(page, size: size, scale: scale, cornerRadius: cornerRadius, fromTop: true)
+            }
+            guard let data = await Self.fetch(url, session: session, token: token),
                   let source = UIImage(data: data) else { return nil }
             return Self.render(source, size: size, scale: scale, cornerRadius: cornerRadius)
         }
@@ -61,8 +66,47 @@ actor ImageLoader {
         return image
     }
 
+    /// The bytes at `url`, sent with the session token.
+    private static func fetch(_ url: URL, session: URLSession, token: String?) async -> Data? {
+        var request = URLRequest(url: url)
+        request.setValue(ServerConfig.userAgent, forHTTPHeaderField: "User-Agent")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+
+    func data(_ url: URL) async -> Data? {
+        await Self.fetch(url, session: session, token: await AppSession.shared.client.token)
+    }
+
+    private static func animationKey(_ url: URL, _ maxPixel: CGFloat) -> String { "\(url.absoluteString)#\(Int(maxPixel))" }
+
+    nonisolated func cachedAnimation(_ url: URL, maxPixel: CGFloat) -> AnimatedImage? {
+        animations.object(forKey: Self.animationKey(url, maxPixel) as NSString)
+    }
+
+    /// The image as an animation with frames up to `maxPixel` pixels, or nil if it doesn't move.
+    func animation(_ url: URL, maxPixel: CGFloat) async -> AnimatedImage? {
+        if let hit = cachedAnimation(url, maxPixel: maxPixel) { return hit }
+        let key = Self.animationKey(url, maxPixel)
+        if let running = animationsInFlight[key] { return await running.value }
+        let token = await AppSession.shared.client.token
+        let session = self.session
+        let task = Task<AnimatedImage?, Never>.detached(priority: .userInitiated) {
+            guard let data = await Self.fetch(url, session: session, token: token) else { return nil }
+            return AnimatedImage(data: data, maxPixel: maxPixel)
+        }
+        animationsInFlight[key] = task
+        let animation = await task.value
+        animationsInFlight[key] = nil
+        if let animation { animations.setObject(animation, forKey: key as NSString) }
+        return animation
+    }
+
     /// Aspect-fill, clipped, fully decoded into a bitmap at the exact display size.
-    private static func render(_ source: UIImage, size: CGSize, scale: CGFloat, cornerRadius: CGFloat) -> UIImage {
+    /// `fromTop` crops from the bottom only, for documents.
+    private static func render(_ source: UIImage, size: CGSize, scale: CGFloat, cornerRadius: CGFloat, fromTop: Bool = false) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = false
@@ -72,7 +116,7 @@ actor ImageLoader {
             else if cornerRadius > 0 { UIBezierPath(roundedRect: rect, cornerRadius: cornerRadius).addClip() }
             let s = max(size.width / source.size.width, size.height / source.size.height)
             let drawn = CGSize(width: source.size.width * s, height: source.size.height * s)
-            source.draw(in: CGRect(x: (size.width - drawn.width) / 2, y: (size.height - drawn.height) / 2,
+            source.draw(in: CGRect(x: (size.width - drawn.width) / 2, y: fromTop ? 0 : (size.height - drawn.height) / 2,
                                    width: drawn.width, height: drawn.height))
         }
     }
@@ -82,10 +126,7 @@ actor ImageLoader {
         let token = await AppSession.shared.client.token
         let session = self.session
         return await Task.detached(priority: .userInitiated) {
-            var request = URLRequest(url: url)
-            request.setValue(ServerConfig.userAgent, forHTTPHeaderField: "User-Agent")
-            if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-            guard let (data, _) = try? await session.data(for: request), let image = UIImage(data: data) else { return nil }
+            guard let data = await Self.fetch(url, session: session, token: token), let image = UIImage(data: data) else { return nil }
             return image.preparingForDisplay() ?? image
         }.value
     }

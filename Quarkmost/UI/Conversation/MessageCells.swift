@@ -1,3 +1,4 @@
+import Accessibility
 import UIKit
 
 /// Draws a pre-rendered attributed string, plus the code-block backgrounds and quote bars
@@ -8,12 +9,16 @@ final class MessageTextView: UIView {
             guard text !== oldValue else { return }
             cached = nil
             setNeedsDisplay()
+            setNeedsLayout()
         }
     }
     var codeBackground: UIColor = .clear
     var quoteBar: UIColor = .clear
 
     private var cached: (NSTextStorage, NSLayoutManager, NSTextContainer, CGFloat)?
+    /// Animated emoji play in views laid over the gaps left for them in the text.
+    private var emojiViews: [AnimatedImageView] = []
+    private static let clearImage = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -29,9 +34,59 @@ final class MessageTextView: UIView {
     private func stack() -> (NSLayoutManager, NSTextContainer)? {
         guard let text else { return nil }
         if let cached, cached.3 == bounds.width { return (cached.1, cached.2) }
-        let (storage, lm, c) = TextMeasure.stack(text, width: bounds.width)
+        let (storage, lm, c) = TextMeasure.stack(Self.hidingAnimatedEmoji(text), width: bounds.width)
         cached = (storage, lm, c, bounds.width)
         return (lm, c)
+    }
+
+    private static func animatedEmoji(in text: NSAttributedString) -> [(NSRange, NSTextAttachment, AnimatedImage)] {
+        var found: [(NSRange, NSTextAttachment, AnimatedImage)] = []
+        guard AccessibilitySettings.animatedImagesEnabled else { return found }
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let attachment = value as? NSTextAttachment,
+                  let name = text.attribute(.customEmoji, at: range.location, effectiveRange: nil) as? String,
+                  let animation = CustomEmojiStore.shared.animation(name) else { return }
+            found.append((range, attachment, animation))
+        }
+        return found
+    }
+
+    /// The same text with the still pictures of animated emoji blanked out (same size, so same layout).
+    private static func hidingAnimatedEmoji(_ text: NSAttributedString) -> NSAttributedString {
+        let emoji = animatedEmoji(in: text)
+        guard !emoji.isEmpty else { return text }
+        let out = NSMutableAttributedString(attributedString: text)
+        for (range, attachment, _) in emoji {
+            let blank = NSTextAttachment()
+            blank.image = clearImage
+            blank.bounds = attachment.bounds
+            out.addAttribute(.attachment, value: blank, range: range)
+        }
+        return out
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let emoji = text.map(Self.animatedEmoji) ?? []
+        while emojiViews.count < emoji.count {
+            let v = AnimatedImageView()
+            v.contentMode = .scaleAspectFit
+            addSubview(v)
+            emojiViews.append(v)
+        }
+        for v in emojiViews.dropFirst(emoji.count) { v.isHidden = true; v.animation = nil }
+        guard !emoji.isEmpty, bounds.width > 0, let (lm, container) = stack() else { return }
+        lm.ensureLayout(for: container)
+        for ((range, attachment, animation), v) in zip(emoji, emojiViews) {
+            let glyph = lm.glyphIndexForCharacter(at: range.location)
+            let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let bottomLeft = lm.location(forGlyphAt: glyph)   // already includes the attachment's own offset
+            let box = attachment.bounds
+            v.frame = CGRect(x: line.minX + bottomLeft.x, y: line.minY + bottomLeft.y - box.height,
+                             width: box.width, height: box.height)
+            v.isHidden = false
+            v.animation = animation
+        }
     }
 
     override func draw(_ rect: CGRect) {
@@ -113,7 +168,7 @@ final class PostCell: UICollectionViewCell {
     private let messageView = MessageTextView()
     private var attachmentViews: [(bar: UIView, text: MessageTextView)] = []
     private var cardViews: [UIView] = []
-    private var imageViews: [UIImageView] = []
+    private var imageViews: [AnimatedImageView] = []
     private var playBadges: [UIImageView] = []
     private var durationLabels: [DurationBadge] = []
     private var fileViews: [FileCardView] = []
@@ -394,7 +449,8 @@ final class PostCell: UICollectionViewCell {
 
     private func configureImages(_ layout: PostLayout, theme: Theme) {
         while imageViews.count < layout.images.count {
-            let v = UIImageView()
+            let v = AnimatedImageView()
+            v.contentMode = .scaleAspectFill
             v.accessibilityTraits = .image
             v.isAccessibilityElement = true
             v.accessibilityLabel = "Image"
@@ -406,11 +462,6 @@ final class PostCell: UICollectionViewCell {
             badge.layer.masksToBounds = true
             v.addSubview(badge)
             let length = DurationBadge()
-            length.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-            length.textColor = .white
-            length.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-            length.layer.cornerRadius = 6
-            length.layer.masksToBounds = true
             v.addSubview(length)
             contentView.addSubview(v)
             imageViews.append(v)
@@ -420,13 +471,34 @@ final class PostCell: UICollectionViewCell {
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
         let placeholder = theme.centerChannelColor.blended(over: theme.centerChannelBg, opacity: 0.08)
         for (i, v) in imageViews.enumerated() {
-            guard i < layout.images.count else { v.isHidden = true; continue }
+            guard i < layout.images.count else { v.isHidden = true; v.animation = nil; continue }
             v.isHidden = false
             let item = layout.images[i]
             playBadges[i].isHidden = !item.isVideo
             durationLabels[i].text = item.duration
             durationLabels[i].isHidden = item.duration == nil
             v.accessibilityLabel = item.isVideo ? ["Video", item.duration].compactMap { $0 }.joined(separator: ", ") : "Image"
+            v.layer.cornerRadius = 8
+            // A GIF: the still shows first, then its moving version takes over. (Stills have their
+            // rounded corners drawn in; only GIFs pay for clipping.)
+            let id = layout.id
+            let maxPixel = (max(item.frame.width, item.frame.height) * scale).rounded()
+            let playing = item.animatedURL.flatMap { ImageLoader.shared.cachedAnimation($0, maxPixel: maxPixel) }
+            v.animation = playing
+            v.clipsToBounds = playing != nil
+            if playing != nil {
+                v.layer.backgroundColor = nil
+                continue
+            }
+            if let url = item.animatedURL {
+                imageTasks.append(Task { [weak self, weak v] in
+                    guard let animation = await ImageLoader.shared.animation(url, maxPixel: maxPixel),
+                          !Task.isCancelled, let self, let v, self.layout?.id == id else { return }
+                    v.clipsToBounds = true
+                    v.layer.backgroundColor = nil
+                    v.animation = animation
+                })
+            }
             if let hit = ImageLoader.shared.cached(item.previewURL, size: item.frame.size, scale: scale, cornerRadius: 8) {
                 v.image = hit
                 v.layer.backgroundColor = nil
@@ -434,11 +506,9 @@ final class PostCell: UICollectionViewCell {
             }
             v.image = nil
             v.layer.backgroundColor = placeholder.cgColor
-            v.layer.cornerRadius = 8
-            let id = layout.id
             imageTasks.append(Task { [weak self, weak v] in
                 guard let image = await ImageLoader.shared.image(item.previewURL, size: item.frame.size, scale: scale, cornerRadius: 8),
-                      !Task.isCancelled, let self, let v, self.layout?.id == id else { return }
+                      !Task.isCancelled, let self, let v, self.layout?.id == id, v.animation == nil else { return }
                 UIView.transition(with: v, duration: 0.2, options: .transitionCrossDissolve) {
                     v.image = image
                     v.layer.backgroundColor = nil
@@ -712,7 +782,7 @@ final class MessageListLayout: UICollectionViewLayout {
 final class ReactionChipView: UIControl {
     private(set) var name = ""
     private let emojiLabel = UILabel()
-    private let emojiImage = UIImageView()
+    private let emojiImage = AnimatedImageView()
     private let countLabel = UILabel()
 
     override init(frame: CGRect) {
@@ -732,7 +802,7 @@ final class ReactionChipView: UIControl {
     func configure(_ chip: PostLayout.ReactionChip, theme: Theme) {
         name = chip.name
         let custom = CustomEmojiStore.shared.image(chip.name)
-        emojiImage.image = custom
+        emojiImage.setCustomEmoji(chip.name)
         emojiImage.isHidden = custom == nil
         emojiLabel.isHidden = custom != nil
         emojiLabel.text = chip.emoji
@@ -760,8 +830,18 @@ final class ReactionChipView: UIControl {
     }
 }
 
-/// Video length in the corner of a thumbnail.
-private final class DurationBadge: UILabel {
+/// Video length (or "GIF") in the corner of a thumbnail.
+final class DurationBadge: UILabel {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        textColor = .white
+        backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        layer.cornerRadius = 6
+        layer.masksToBounds = true
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
     override func drawText(in rect: CGRect) { super.drawText(in: rect.insetBy(dx: 6, dy: 2)) }
     override var intrinsicContentSize: CGSize {
         let s = super.intrinsicContentSize

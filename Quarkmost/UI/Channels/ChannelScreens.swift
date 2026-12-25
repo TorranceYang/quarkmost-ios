@@ -137,7 +137,7 @@ class SearchListViewController: UIViewController, UITableViewDataSource, UITable
 
 final class ListRowCell: UITableViewCell {
     private let avatar = AvatarView(size: 32)
-    private let icon = UIImageView()
+    private let icon = AnimatedImageView()
     private let title = UILabel()
     private let subtitle = UILabel()
     private let detail = UILabel()
@@ -165,14 +165,17 @@ final class ListRowCell: UITableViewCell {
         avatar.isHidden = row.userId == nil
         icon.isHidden = row.userId != nil
         emojiLabel.isHidden = true
+        icon.animation = nil
+        icon.contentMode = .center
         if let name = row.emoji {
             icon.isHidden = true
             if let unicode = EmojiStore.shared.unicode(for: name) {
                 emojiLabel.isHidden = false
                 emojiLabel.text = unicode
-            } else if let image = CustomEmojiStore.shared.image(name) {
+            } else {
                 icon.isHidden = false
-                icon.image = image.resized(to: 28)
+                icon.contentMode = .scaleAspectFit
+                icon.setCustomEmoji(name)
                 icon.tintColor = nil
             }
         } else if let userId = row.userId {

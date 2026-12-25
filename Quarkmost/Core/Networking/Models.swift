@@ -130,6 +130,9 @@ public struct PostEmbed: Codable, Hashable, Sendable {
 public struct PostImageMeta: Codable, Hashable, Sendable {
     public let width: Int
     public let height: Int
+    /// "gif", "png"… and, for GIFs, how many frames.
+    public let format: String?
+    public let frameCount: Int?
 }
 
 public struct Reaction: Codable, Hashable, Sendable {

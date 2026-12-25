@@ -1308,7 +1308,7 @@ final class ReactionsViewController: UIViewController, UITableViewDataSource, UI
 /// One tab in the reactions bar: emoji (standard or custom image) and count; selected gets a tint.
 final class ReactionTab: UIControl {
     private let emoji = UILabel()
-    private let image = UIImageView()
+    private let image = AnimatedImageView()
     private let count = UILabel()
     private let countText: String
 
@@ -1320,7 +1320,7 @@ final class ReactionTab: UIControl {
             emoji.text = unicode
             emoji.font = .systemFont(ofSize: 20)
         } else {
-            image.image = CustomEmojiStore.shared.image(name)
+            image.setCustomEmoji(name)
             image.contentMode = .scaleAspectFit
         }
         [emoji, image, self.count].forEach { $0.isUserInteractionEnabled = false; $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }

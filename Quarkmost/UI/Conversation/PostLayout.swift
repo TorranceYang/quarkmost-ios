@@ -21,6 +21,8 @@ struct PostLayout: @unchecked Sendable {   // NSAttributedString is immutable on
         let fullURL: URL
         let frame: CGRect
         let isVideo: Bool
+        /// Where to load the moving version, when this is (or may be) a GIF: previews are stills.
+        var animatedURL: URL? = nil
         /// Video length ("0:42"), shown in a corner of the thumbnail.
         var duration: String? = nil
     }
@@ -171,12 +173,13 @@ enum PostLayoutBuilder {
         }
 
         var images: [PostLayout.Image] = []
-        func addImage(preview: URL, full: URL, w: CGFloat, h: CGFloat, maxHeight: CGFloat = 320, isVideo: Bool = false, x: CGFloat = x0, available: CGFloat? = nil) {
+        func addImage(preview: URL, full: URL, w: CGFloat, h: CGFloat, maxHeight: CGFloat = 320, isVideo: Bool = false, animated: URL? = nil, x: CGFloat = x0, available: CGFloat? = nil) {
             let avail = available ?? textWidth
             let scale = min(1, avail / w, maxHeight / h)
             let size = CGSize(width: max(60, (w * scale).rounded()), height: max(40, (h * scale).rounded()))
             y += 6
-            images.append(.init(previewURL: preview, fullURL: full, frame: CGRect(x: x, y: y, width: size.width, height: size.height), isVideo: isVideo))
+            images.append(.init(previewURL: preview, fullURL: full, frame: CGRect(x: x, y: y, width: size.width, height: size.height), isVideo: isVideo,
+                                animatedURL: animated))
             y += size.height
         }
         func external(_ raw: String) -> URL? {
@@ -187,6 +190,13 @@ enum PostLayoutBuilder {
             return c.url
         }
         let imageMeta = post.metadata?.images ?? [:]
+        /// The URL again if the picture moves, going by the server's metadata or else the file extension.
+        func animated(_ raw: String, _ url: URL) -> URL? {
+            if let meta = imageMeta[raw], let format = meta.format, !format.isEmpty, format != "webp" {
+                return format == "gif" && meta.frameCount != 1 ? url : nil
+            }
+            return ["gif", "webp"].contains(URL(string: raw)?.pathExtension.lowercased()) ? url : nil
+        }
 
         // Markdown images in the message: shown under the text at their real size.
         let ns = post.message as NSString
@@ -194,7 +204,8 @@ enum PostLayoutBuilder {
             let raw = ns.substring(with: m.range(at: 1))
             guard let url = external(raw) else { continue }
             let meta = imageMeta[raw]
-            addImage(preview: url, full: url, w: CGFloat(meta?.width ?? 320), h: CGFloat(meta?.height ?? 200))
+            addImage(preview: url, full: url, w: CGFloat(meta?.width ?? 320), h: CGFloat(meta?.height ?? 200),
+                     animated: animated(raw, url))
         }
 
         // Bot/webhook attachments: 4pt color bar, then pretext/author/title/text/fields.
@@ -244,7 +255,7 @@ enum PostLayoutBuilder {
             if let imageRaw, let url = external(imageRaw) {
                 let meta = imageMeta[imageRaw]
                 addImage(preview: url, full: url, w: CGFloat(meta?.width ?? 320), h: CGFloat(meta?.height ?? 180),
-                         maxHeight: 240, x: x0 + 12, available: innerWidth)
+                         maxHeight: 240, animated: animated(imageRaw, url), x: x0 + 12, available: innerWidth)
             }
             y += 6
             attachments.append(.init(color: color, text: body, frame: textFrame,
@@ -279,13 +290,21 @@ enum PostLayoutBuilder {
                     let w = CGFloat(meta?.width ?? Int(img["width"]?.numberValue ?? 0))
                     let hh = CGFloat(meta?.height ?? Int(img["height"]?.numberValue ?? 0))
                     if w > 0, hh > 0 {
-                        addImage(preview: url, full: url, w: w, h: hh, maxHeight: 180, x: x0 + 12, available: inner)
+                        addImage(preview: url, full: url, w: w, h: hh, maxHeight: 180, animated: animated(raw, url), x: x0 + 12, available: inner)
                     }
                 }
                 y += 12
                 cards.append(.init(frame: CGRect(x: x0, y: startY, width: textWidth, height: y - startY),
                                    url: (embed.url ?? data["url"]?.stringValue).flatMap(URL.init(string:))))
             }
+        }
+
+        // A message that links straight to a picture (e.g. a GIF from Giphy or Tenor) shows it.
+        if post.attachments.isEmpty, let raw = post.metadata?.embeds?.first(where: { $0.type == "image" })?.url,
+           let url = external(raw), !images.contains(where: { $0.fullURL == url }) {
+            let meta = imageMeta[raw]
+            addImage(preview: url, full: url, w: CGFloat(meta?.width ?? 320), h: CGFloat(meta?.height ?? 200),
+                     animated: animated(raw, url))
         }
 
         // Uploaded images and videos: inline previews at their real aspect ratio, max 320pt tall.
@@ -295,8 +314,11 @@ enum PostLayoutBuilder {
             let isImage = f.mimeType.hasPrefix("image/") && (f.width ?? 0) > 0 && (f.height ?? 0) > 0
             let isVideo = f.mimeType.hasPrefix("video/") && !f.id.isEmpty
             if isImage {
+                // The server's preview of a GIF is a still, so play the file itself. Huge ones only play full screen.
+                let mayMove = ["image/gif", "image/webp"].contains(f.mimeType) && f.size <= 20 << 20
                 addImage(preview: ImageLoader.filePreviewURL(fileId: f.id), full: ImageLoader.fileURL(fileId: f.id),
-                         w: CGFloat(f.width!), h: CGFloat(max(1, f.height ?? 1)))
+                         w: CGFloat(f.width!), h: CGFloat(max(1, f.height ?? 1)),
+                         animated: mayMove ? ImageLoader.fileURL(fileId: f.id) : nil)
             } else if isVideo {
                 // Our own first-frame thumbnail; until we know its shape, a 16:9 box.
                 let known = input.videos[f.id]
